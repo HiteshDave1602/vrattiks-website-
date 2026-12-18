@@ -3677,6 +3677,13 @@ button and mobile menu untouched.
   159px from the logo. Mobile menu (390/768) renders identical markup.
 - Lint, `tsc --noEmit`, `npm run build` clean.
 
+## Contact form email: Gmail via Nodemailer (2026-11-06)
+
+- `InquiryForm` now posts JSON through `lib/email.ts` (`sendLeadEmails`) to `app/api/send-email/route.ts`, which sends the owner notification (replyTo = lead) and then a confirmation to the lead (replyTo = owner) via Gmail SMTP. Templates live in `lib/email-templates.ts`; brand hex values there mirror `@theme` because email clients cannot read CSS variables.
+- Env: `GMAIL_USER`, `GMAIL_APP_PASSWORD` (Google App Password), `OWNER_EMAIL` (falls back to `GMAIL_USER`). Must be set in production.
+- If the owner email succeeds but the confirmation fails, the route still returns `{ ok: true }` (logged) so visitors do not resend and create duplicate leads.
+- `app/contact/actions.ts` (old Resend server action) is no longer imported by anything.
+
 ## Domain + SEO/analytics wiring (2026-11-11)
 
 - **Production domain is `https://vrattiks.io` (no www)** — the new Next.js site fully replaces the old Vite site (`E:\Vrattiks\Vrattiks`). `SITE_URL` already defaults to it, so `NEXT_PUBLIC_SITE_URL` needs no override in Vercel. `www.vrattiks.io` should be added in Vercel as a redirect to the apex.
@@ -3684,3 +3691,13 @@ button and mobile menu untouched.
 - Home JSON-LD: Organization (+3 co-founders, LinkedIn for Hitesh/Arpit from old site) + WebSite + FAQPage (from `faqs` exported by FAQ.tsx). `/llms.txt` route generated from content.ts.
 - Old-site `/about` → `/company` (308) in next.config.ts. `/terms-of-service` ported word for word from the old site (`app/lib/termsOfService.ts`, v1.0); only change: §7.1 now points to Privacy Policy §8 (`#whatsapp-and-meta`) instead of old §4. Privacy + Terms share `components/LegalDocument.tsx`, which supports `[label](href)` and `**bold**` in strings.
 - HeroParticles loop now starts after `load` + idle: mobile Lighthouse TBT ~1,400ms → ~130ms locally.
+
+## Contact form email: Gmail replaced with Resend (2026-12-18)
+
+- `app/api/send-email/route.ts` now sends both lead emails with the `resend` SDK (`resend.emails.send`); `nodemailer` and `@types/nodemailer` are uninstalled. Templates (`lib/email-templates.ts`), subjects, reply-to (admin email → visitor, confirmation → owner), `lib/email.ts` and `InquiryForm` are unchanged.
+- Env (all required, no fallbacks): `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, `OWNER_EMAIL`. A bare `RESEND_FROM_EMAIL` address is wrapped as `Vrattiks <address>`; a value with `<…>` is used as is. A missing variable logs `[send-email] Missing environment variables: …` (names only) and the visitor gets the friendly error.
+- Order: admin email first. If it fails (Resend `error` or thrown network error) → logged, friendly 500. If it succeeds and the visitor confirmation fails → logged, visitor still sees success (no duplicate leads). The API key is never logged.
+- Currently the local sender is `onboarding@resend.dev`, which only delivers to the Resend account's own address. Verify the vrattiks domain in Resend and point `RESEND_FROM_EMAIL` at it before visitor confirmations will reach real visitors.
+- Verified locally against `next start`: submit with Work email = account email → 200, both emails accepted; visitor `@example.com` → 200, confirmation failure logged (422 validation_error); invalid key → 500 friendly error, `401 API key is invalid` logged; empty `OWNER_EMAIL` → 500 friendly error, missing-var log. Lint, `tsc --noEmit`, build clean.
+- `.env.local` still has the old `GMAIL_*` lines; the user will remove them after testing. They are unused.
+- Rebased onto origin/main (2026-12-18). Remote had meanwhile switched the old `app/contact/actions.ts` server action to Gmail/nodemailer (commits 0145816, 5b25839) and added `app/contact/emails.ts` templates with a logo-image header (660c944, a6430e5). Nothing imported them after the merge (`InquiryForm` uses `/api/send-email`), so both files and `nodemailer`/`@types/nodemailer` were removed; Resend via `app/api/send-email/route.ts` is the only email path. Remote's `InquiryForm` success copy ("Thank you for reaching out.") was kept. The remote's logo-image email header was not ported into `lib/email-templates.ts` (still a text wordmark).

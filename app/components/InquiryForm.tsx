@@ -1,11 +1,45 @@
 "use client";
 
-import { startTransition, useActionState, useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import Button from "./ui/Button";
 import Icon from "./ui/Icon";
-import { submitInquiry, type InquiryField, type InquiryState } from "@/app/contact/actions";
+import { sendLeadEmails } from "@/lib/email";
 
-const initialState: InquiryState = { status: "idle" };
+type InquiryField = "name" | "email" | "phone" | "company" | "message";
+type InquiryErrors = Partial<Record<InquiryField, string>>;
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const PHONE_PATTERN = /^[0-9+()\-\s]{7,20}$/;
+
+function read(formData: FormData, field: string) {
+  const value = formData.get(field);
+  return typeof value === "string" ? value.trim() : "";
+}
+
+/* Checked here so visitors get inline errors before anything is sent;
+   /api/send-email repeats the required-field and email checks. */
+function validate(values: Record<InquiryField, string>) {
+  const errors: InquiryErrors = {};
+
+  if (!values.name) errors.name = "Please enter your name.";
+  else if (values.name.length > 100) errors.name = "Please keep your name under 100 characters.";
+
+  if (!values.email) errors.email = "Please enter your email address.";
+  else if (values.email.length > 254 || !EMAIL_PATTERN.test(values.email))
+    errors.email = "Please enter a valid email address, like name@company.com.";
+
+  if (!values.phone) errors.phone = "Please enter your phone or WhatsApp number.";
+  else if (!PHONE_PATTERN.test(values.phone))
+    errors.phone = "Please enter a valid phone number, like +91 98765 43210.";
+
+  if (values.company.length > 120) errors.company = "Please keep this under 120 characters.";
+
+  if (values.message.length < 10)
+    errors.message = "Please tell us a little about what you need (at least 10 characters).";
+  else if (values.message.length > 3000) errors.message = "Please keep your message under 3,000 characters.";
+
+  return errors;
+}
 
 /* Field chrome. The resting border is n-500, not n-200/n-300: an input's
    edge is a non-text boundary and needs 3:1 against white
@@ -47,31 +81,67 @@ function Field({
   );
 }
 
-export default function InquiryForm() {
-  const [state, formAction, pending] = useActionState(submitInquiry, initialState);
+export default function InquiryForm({ requestType = "Website Inquiry" }: { requestType?: string }) {
+  const [status, setStatus] = useState<"idle" | "sending" | "success" | "error">("idle");
+  const [message, setMessage] = useState("");
+  const [errors, setErrors] = useState<InquiryErrors>({});
   const formRef = useRef<HTMLFormElement>(null);
   const successRef = useRef<HTMLHeadingElement>(null);
-
-  const errors = state.errors ?? {};
-  const values = state.values ?? {};
+  const pending = status === "sending";
 
   /* Move focus to where the visitor needs to look next: the first invalid
      field, or the confirmation once the message is sent. */
   useEffect(() => {
-    if (state.status === "success") {
+    if (status === "success") {
       successRef.current?.focus();
       return;
     }
-    const firstInvalid = Object.keys(state.errors ?? {})[0];
+    const firstInvalid = Object.keys(errors)[0];
     if (firstInvalid) {
       formRef.current?.querySelector<HTMLElement>(`#${firstInvalid}`)?.focus();
     }
-  }, [state]);
+  }, [status, errors]);
+
+  async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending) return;
+
+    const formData = new FormData(event.currentTarget);
+    const values: Record<InquiryField, string> = {
+      name: read(formData, "name"),
+      email: read(formData, "email"),
+      phone: read(formData, "phone"),
+      company: read(formData, "company"),
+      message: read(formData, "message"),
+    };
+
+    const nextErrors = validate(values);
+    setErrors(nextErrors);
+    if (Object.keys(nextErrors).length > 0) {
+      setStatus("error");
+      setMessage("Please check the highlighted fields.");
+      return;
+    }
+
+    setStatus("sending");
+    setMessage("");
+    try {
+      await sendLeadEmails({ ...values, requestType, website: read(formData, "website") });
+      setStatus("success");
+    } catch (error) {
+      setStatus("error");
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "We couldn't send your message just now. Please try again in a few minutes.",
+      );
+    }
+  }
 
   const describedBy = (field: InquiryField, hint?: string) =>
     [hint, errors[field] ? `${field}-error` : null].filter(Boolean).join(" ") || undefined;
 
-  if (state.status === "success") {
+  if (status === "success") {
     return (
       <div className="flex flex-col items-start gap-4 py-6" role="status">
         <span className="flex h-12 w-12 items-center justify-center rounded-full bg-sem-success-bg text-sem-success-text">
@@ -93,25 +163,14 @@ export default function InquiryForm() {
   }
 
   return (
-    /* Submitting through onSubmit skips React's automatic reset after an
-       action, so a failed submit keeps everything the visitor typed (the
-       reset doesn't restore a <select> from defaultValue). `action` stays
-       for submissions before hydration or without JS. */
-    <form
-      ref={formRef}
-      action={formAction}
-      onSubmit={(event) => {
-        event.preventDefault();
-        const formData = new FormData(event.currentTarget);
-        startTransition(() => formAction(formData));
-      }}
-      noValidate
-      className="flex flex-col gap-5"
-    >
+    /* Uncontrolled fields: a failed submit keeps everything the visitor typed.
+       method="post" keeps personal details out of the URL if someone submits
+       before the page has hydrated. */
+    <form ref={formRef} method="post" onSubmit={handleSubmit} noValidate className="flex flex-col gap-5">
       <div aria-live="polite" aria-atomic="true">
-        {state.status === "error" && state.message ? (
+        {status === "error" && message ? (
           <p className="rounded-md border border-sem-error/40 bg-sem-error-bg px-4 py-3 text-[14px] leading-[1.5] text-sem-error-text">
-            {state.message}
+            {message}
           </p>
         ) : null}
       </div>
@@ -125,7 +184,6 @@ export default function InquiryForm() {
             autoComplete="name"
             required
             maxLength={100}
-            defaultValue={values.name}
             aria-invalid={errors.name ? true : undefined}
             aria-describedby={describedBy("name")}
             className={fieldClass(!!errors.name)}
@@ -140,7 +198,6 @@ export default function InquiryForm() {
             autoComplete="email"
             required
             maxLength={254}
-            defaultValue={values.email}
             aria-invalid={errors.email ? true : undefined}
             aria-describedby={describedBy("email")}
             className={fieldClass(!!errors.email)}
@@ -156,7 +213,6 @@ export default function InquiryForm() {
             inputMode="tel"
             required
             maxLength={20}
-            defaultValue={values.phone}
             aria-invalid={errors.phone ? true : undefined}
             aria-describedby={describedBy("phone")}
             className={fieldClass(!!errors.phone)}
@@ -170,7 +226,6 @@ export default function InquiryForm() {
             type="text"
             autoComplete="organization"
             maxLength={120}
-            defaultValue={values.company}
             aria-invalid={errors.company ? true : undefined}
             aria-describedby={describedBy("company")}
             className={fieldClass(!!errors.company)}
@@ -189,7 +244,6 @@ export default function InquiryForm() {
           required
           minLength={10}
           maxLength={3000}
-          defaultValue={values.message}
           aria-invalid={errors.message ? true : undefined}
           aria-describedby={describedBy("message", "message-hint")}
           className={`${fieldClass(!!errors.message)} resize-y`}
@@ -203,8 +257,8 @@ export default function InquiryForm() {
       </div>
 
       <div className="mt-1">
-        <Button type="submit" size="lg" disabled={pending} className="w-full disabled:cursor-wait disabled:opacity-70 sm:w-auto">
-          {pending ? "Sending…" : "Request a free consultation"}
+        <Button type="submit" size="lg" disabled={pending} aria-busy={pending} className="w-full disabled:cursor-wait disabled:opacity-70 sm:w-auto">
+          {pending ? "Please wait…" : "Request a free consultation"}
         </Button>
       </div>
     </form>
